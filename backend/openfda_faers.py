@@ -35,6 +35,11 @@ HTTP_TIMEOUT = 12.0
 CACHE_TABLE = "drug_faers_cache"
 # 7 days. FAERS releases quarterly; weekly refresh is more than enough.
 CACHE_TTL_SECS = 7 * 24 * 60 * 60
+# 1 hour for zero-report panels (issue #71). A zero can be real (no FAERS
+# reports for the drug) or the result of a query bug; nothing in the row
+# tells them apart, so a zero must not be served for a week. An hour still
+# spares openFDA from a re-fetch on every audit of the same drug.
+ZERO_PANEL_CACHE_TTL_SECS = 60 * 60
 
 
 def ensure_cache_table(conn: sqlite3.Connection) -> None:
@@ -64,7 +69,8 @@ def _cache_lookup(conn: sqlite3.Connection, key: str) -> Optional[Dict]:
     if row is None:
         return None
     json_blob, total_reports, fetched_at = row
-    if int(time.time()) - int(fetched_at or 0) > CACHE_TTL_SECS:
+    ttl = CACHE_TTL_SECS if int(total_reports or 0) > 0 else ZERO_PANEL_CACHE_TTL_SECS
+    if int(time.time()) - int(fetched_at or 0) > ttl:
         return None
     try:
         return {

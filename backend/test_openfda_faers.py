@@ -149,6 +149,41 @@ class TestPanelCacheRoundtrip(unittest.TestCase):
         self.assertEqual(r1["top_events"], [])
         self.assertEqual(r2["top_events"], [])
 
+    def _age_cache_row(self, drug_key, seconds):
+        import sqlite3
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            f"UPDATE {openfda_faers.CACHE_TABLE} SET fetched_at = fetched_at - ? WHERE drug_key = ?",
+            (seconds, drug_key),
+        )
+        conn.commit()
+        conn.close()
+
+    def test_zero_report_panel_expires_after_an_hour(self):
+        # Issue #71: a zero panel (real, or from a query bug) must not be
+        # served for the full 7-day TTL.
+        with patch.object(
+            openfda_faers, "_live_top_events", return_value=([], 0)
+        ) as mock_live:
+            openfda_faers.get_top_events_for_drug("trastuzumab", limit=10)
+            openfda_faers.get_top_events_for_drug("trastuzumab", limit=10)
+            self.assertEqual(mock_live.call_count, 1, "fresh zero panel is cached briefly")
+            self._age_cache_row("trastuzumab", openfda_faers.ZERO_PANEL_CACHE_TTL_SECS + 1)
+            openfda_faers.get_top_events_for_drug("trastuzumab", limit=10)
+        self.assertEqual(mock_live.call_count, 2, "stale zero panel must re-fetch")
+
+    def test_nonzero_panel_keeps_week_ttl(self):
+        with patch.object(
+            openfda_faers, "_live_top_events", return_value=([{"term": "NAUSEA", "count": 5}], 50)
+        ) as mock_live:
+            openfda_faers.get_top_events_for_drug("tamoxifen", limit=10)
+            self._age_cache_row("tamoxifen", openfda_faers.ZERO_PANEL_CACHE_TTL_SECS + 1)
+            openfda_faers.get_top_events_for_drug("tamoxifen", limit=10)
+            self.assertEqual(mock_live.call_count, 1, "non-zero panel still cached")
+            self._age_cache_row("tamoxifen", openfda_faers.CACHE_TTL_SECS)
+            openfda_faers.get_top_events_for_drug("tamoxifen", limit=10)
+        self.assertEqual(mock_live.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
